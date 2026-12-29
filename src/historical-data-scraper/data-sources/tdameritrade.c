@@ -1,5 +1,7 @@
 // Reference: https://developer.tdameritrade.com/price-history/apis/get/marketdata/%7Bsymbol%7D/pricehistory
+// Note: TD Ameritrade's legacy developer API was retired into the Charles Schwab API in 2024.
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -11,77 +13,67 @@
 
 #define TD_AMERITRADE_API_URL "https://api.tdameritrade.com/v1/marketdata/"
 
-CURL *curl_handle;
-
-char *historical_data_scraper_get_tdameritrade_price_history(MemoryStruct *chunk, const Symbol *ticker)
+static void rate_limit_sleep_ms(int milliseconds)
 {
-    CURLcode res;
+    struct timespec ts;
+    ts.tv_sec = milliseconds / 1000;
+    ts.tv_nsec = (long)(milliseconds % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+}
 
-    chunk->memory = malloc(1); /* Will be grown as needed by realloc() in nerd_trader_curl_write_memory_callback */
-    chunk->size = 0; /* No data at this point */
-
-    char url[256] = TD_AMERITRADE_API_URL;
-
-    strcat(url, *ticker);
-    strcat(url, "/");
-
-    strcat(url, "pricehistory");
-
-    strcat(url, "?apikey=");
-    strcat(url, TD_AMERITRADE_API_KEY);
-
-    strcat(url, "&periodType=");
-    strcat(url, "year");
-
-    strcat(url, "&period=");
-    strcat(url, "5");
-
-    strcat(url, "&frequencyType=");
-    strcat(url, "daily");
-
-    strcat(url, "&frequency=");
-    strcat(url, "1");
-
-    strcat(url, "&needExtendedHoursData=");
-    strcat(url, "true");
-
-    curl_easy_setopt(curl_handle, CURLOPT_URL, url);
-
-#if DEBUG
-    // fprintf(stderr, "Attempting to obtain JSON data for  \"%s\" of marketplace %s: %s\n", industry[0], marketplace_to_str(marketplace), url);
-#endif
-
-    /* Get it! */
-    res = curl_easy_perform(curl_handle);
-
-    /* The API rate limit is 120 requests per minute, hence let's wait 500ms */
-    {
-        static int milliseconds = 500;
-        struct timespec ts;
-        ts.tv_sec = milliseconds / 1000;
-        ts.tv_nsec = (milliseconds % 1000) * 1000000;
-        nanosleep(&ts, NULL);
-    }
-
-    /* Check for errors */
-    if (res != CURLE_OK) {
-        fprintf(stderr, "curl_easy_perform() failed: %s\n", curl_easy_strerror(res));
+char *historical_data_scraper_scrape_tdameritrade(CURL *curl_handle,
+                                                  const char *api_key,
+                                                  const DataRow *data_row)
+{
+    if (curl_handle == NULL || api_key == NULL || data_row == NULL) {
         return NULL;
     }
 
-    return (char *)chunk->memory;
-}
+    char *escaped_ticker = curl_easy_escape(curl_handle, data_row->ticker, 0);
+    if (escaped_ticker == NULL) {
+        fprintf(stderr, "Error: Failed to URL-encode ticker %s\n", data_row->ticker);
+        return NULL;
+    }
 
-char *historical_data_scraper_scrape_tdameritrade(const DataRow *data_row)
-{
-    struct MemoryStruct chunk;
+    char *escaped_key = curl_easy_escape(curl_handle, api_key, 0);
+    if (escaped_key == NULL) {
+        curl_free(escaped_ticker);
+        fprintf(stderr, "Error: Failed to URL-encode API key\n");
+        return NULL;
+    }
 
-    /* Init curl */
-    curl_handle = nerd_trader_curl_init(&chunk);
+    char url[512];
+    int written = snprintf(
+        url, sizeof(url),
+        "%s%s/pricehistory?apikey=%s&periodType=year&period=5&frequencyType=daily&frequency=1&needExtendedHoursData=true",
+        TD_AMERITRADE_API_URL, escaped_ticker, escaped_key);
 
-    char *result = historical_data_scraper_get_tdameritrade_price_history(&chunk, &data_row->ticker);
+    curl_free(escaped_ticker);
+    curl_free(escaped_key);
 
-    nerd_trader_curl_cleanup(curl_handle);
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        fprintf(stderr, "Error: Request URL too long for ticker %s\n", data_row->ticker);
+        return NULL;
+    }
 
-    return result;
+    MemoryStruct chunk = {0};
+    long http_status = 0;
+    CURLcode res = nerd_trader_curl_get(curl_handle, &chunk, url, &http_status);
+
+    /* The API rate limit is 120 requests per minute, hence wait 500ms */
+    rate_limit_sleep_ms(500);
+
+    if (res != CURLE_OK) {
+        fprintf(stderr, " curl_easy_perform() failed: %s", curl_easy_strerror(res));
+        nerd_trader_memory_free(&chunk);
+        return NULL;
+    }
+
+    if (http_status != 200) {
+        fprintf(stderr, " HTTP %ld", http_status);
+        nerd_trader_memory_free(&chunk);
+        return NULL;
+    }
+
+    return chunk.memory;
 }

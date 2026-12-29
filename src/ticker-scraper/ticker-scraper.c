@@ -1,19 +1,16 @@
-#include <errno.h>
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <unistd.h>
 
 #include <csv.h>
 
 #include "config.h"
+#include "curl.h"
 #include "data-sources/finviz.h"
 #include "data-sources/otcmarkets.h"
 #include "ticker-scraper.h"
 
-static const char *csv_output_columns[] = {
+static const char *const csv_output_columns[] = {
     "marketplace",
     "ticker",
     "company",
@@ -23,127 +20,89 @@ static const char *csv_output_columns[] = {
     "country",
     "marketcap",
 };
-static const int csv_output_column_count = sizeof(csv_output_columns) / sizeof(csv_output_columns[0]);
 
-static bool is_allowed_to_output_csv_header = true;
-static size_t csv_field_index = 0;
-static struct csv_parser parser;
+static const size_t csv_output_column_count =
+    sizeof(csv_output_columns) / sizeof(csv_output_columns[0]);
 
-void csv_cb_end_of_field(void *s, size_t i, void *outfile) {
-    csv_fwrite((FILE *)outfile, s, i);
-
-    if (csv_field_index + 1 < csv_output_column_count) { /* Do not put separator after last field */
-        fputc(csv_get_delim(&parser), (FILE *)outfile);
+static bool write_csv_row(FILE *out, const char *const *fields, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        const char *field = fields[i] != NULL ? fields[i] : "";
+        if (i > 0 && fputc(CSV_COMMA, out) == EOF) {
+            return false;
+        }
+        if (csv_fwrite(out, field, strlen(field)) == EOF) {
+            return false;
+        }
     }
 
-    csv_field_index++;
-}
-
-void csv_cb_end_of_row(int c, void *outfile) {
-    (void)(c); // Suppress "unused parameter" compiler warning
-
-    fputc('\n', (FILE *)outfile);
-
-    csv_field_index = 0;
-}
-
-char *escape_for_csv(const char *input)
-{
-    size_t input_len = strlen(input);
-    size_t temp_len = input_len*2 + 2;
-    char *temp = malloc(temp_len);
-
-    memset(temp, 0, temp_len);
-
-    csv_write(temp, temp_len, input, input_len);
-
-    return temp;
+    return fputc('\n', out) != EOF;
 }
 
 int ticker_scraper_add(const DataRow *data_row)
 {
-    const char delimeter[2] = { csv_get_delim(&parser), 0 };
+    if (data_row == NULL) {
+        return 0;
+    }
 
-    const char *marketplace = marketplace_to_str(data_row->marketplace);
-    csv_parse(&parser, marketplace, strlen(marketplace), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
+    const char *fields[] = {
+        marketplace_to_str(data_row->marketplace),
+        data_row->ticker,
+        data_row->company,
+        data_row->price,
+        data_row->sector,
+        data_row->industry,
+        data_row->country,
+        data_row->marketcap,
+    };
 
-    csv_parse(&parser, delimeter, 1, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    char *ticker = escape_for_csv(data_row->ticker);
-    csv_parse(&parser, ticker, strlen(ticker), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    csv_parse(&parser, delimeter, 1, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    char *company = escape_for_csv(data_row->company);
-    csv_parse(&parser, company, strlen(company), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    csv_parse(&parser, delimeter, 1, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    char *price = escape_for_csv(data_row->price);
-    csv_parse(&parser, price, strlen(price), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    csv_parse(&parser, delimeter, 1, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    char *sector = escape_for_csv(data_row->sector);
-    csv_parse(&parser, sector, strlen(sector), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    csv_parse(&parser, delimeter, 1, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    char *industry = escape_for_csv(data_row->industry);
-    csv_parse(&parser, industry, strlen(industry), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    csv_parse(&parser, delimeter, 1, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    char *country = escape_for_csv(data_row->country);
-    csv_parse(&parser, country, strlen(country), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    csv_parse(&parser, delimeter, 1, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    char *marketcap = escape_for_csv(data_row->marketcap);
-    csv_parse(&parser, marketcap, strlen(marketcap), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    csv_fini(&parser, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    free(ticker);
-    free(company);
-    free(price);
-    free(sector);
-    free(industry);
-    free(country);
-    free(marketcap);
-
-    return 1;
+    return write_csv_row(stdout, fields, sizeof(fields) / sizeof(fields[0])) ? 1 : 0;
 }
 
 int scrape_ticker_symbols(const MarketPlace marketplace)
 {
-    int new = 0;
+    int count = 0;
 
     switch (marketplace) {
         case MPLACE_NYSE:
         case MPLACE_NASDAQ:
-            fprintf(stderr, "Scraping %s tickers from %s…\n", marketplace_to_str(marketplace), "FINVIZ");
-            new = ticker_scraper_scrape_finviz(marketplace);
-        break;
+            fprintf(stderr, "Scraping %s tickers from %s…\n",
+                    marketplace_to_str(marketplace), "FINVIZ");
+            count = ticker_scraper_scrape_finviz(marketplace);
+            break;
 
         case MPLACE_OTCQB:
         case MPLACE_OTCQX:
         case MPLACE_PINK:
-            fprintf(stderr, "Scraping %s tickers from %s…\n", marketplace_to_str(marketplace), "OTC Markets");
-            new = ticker_scraper_scrape_otcmarkets(marketplace);
-        break;
+            fprintf(stderr, "Scraping %s tickers from %s…\n",
+                    marketplace_to_str(marketplace), "OTC Markets");
+            count = ticker_scraper_scrape_otcmarkets(marketplace);
+            break;
 
         default:
         case MPLACE_UNKNOWN:
             fprintf(stderr, "Error: Unknown marketplace\n");
+            break;
     }
 
-    return new;
+    return count;
+}
+
+static void print_usage(const char *prog)
+{
+    printf("Usage: %s [OPTIONS] [MARKETPLACE ...]\n", prog);
+    puts("Marketplaces:");
+    puts("  NASDAQ, NYSE, US (NASDAQ + NYSE)");
+    puts("  OTCQB, OTCQX, Pink, OTC (OTCQB + OTCQX + Pink)");
+    puts("  (Defaults to US if no marketplace is specified.)");
+    puts("Options:");
+    puts("  --no-csv-header    Omit the CSV header row.");
+    puts("  -h, --help         Print this help and exit.");
 }
 
 int main(const int argc, const char **argv)
 {
-    unsigned int new_symbols_retrieved = 0;
+    bool output_csv_header = true;
     bool marketplace_params_provided = false;
     bool scrape_nasdaq = false,
          scrape_nyse = false,
@@ -152,35 +111,39 @@ int main(const int argc, const char **argv)
          scrape_pink = false;
 
     for (int i = 1; i < argc; i++) {
-        if (0 == strcmp(argv[i], "--no-csv-header")) {
-            is_allowed_to_output_csv_header = false;
-        } else if (0 == strcmp(argv[i], "NASDAQ")) {
+        if (strcmp(argv[i], "--no-csv-header") == 0) {
+            output_csv_header = false;
+        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            print_usage(argv[0]);
+            return EXIT_SUCCESS;
+        } else if (strcmp(argv[i], "NASDAQ") == 0) {
             scrape_nasdaq = true;
             marketplace_params_provided = true;
-        } else if (0 == strcmp(argv[i], "NYSE")) {
+        } else if (strcmp(argv[i], "NYSE") == 0) {
             scrape_nyse = true;
             marketplace_params_provided = true;
-        } else if (0 == strcmp(argv[i], "OTCQB")) {
+        } else if (strcmp(argv[i], "OTCQB") == 0) {
             scrape_otcqb = true;
             marketplace_params_provided = true;
-        } else if (0 == strcmp(argv[i], "OTCQX")) {
+        } else if (strcmp(argv[i], "OTCQX") == 0) {
             scrape_otcqx = true;
             marketplace_params_provided = true;
-        } else if (0 == strcmp(argv[i], "Pink")) {
+        } else if (strcmp(argv[i], "Pink") == 0) {
             scrape_pink = true;
             marketplace_params_provided = true;
-        } else if (0 == strcmp(argv[i], "US")) {
+        } else if (strcmp(argv[i], "US") == 0) {
             scrape_nasdaq = true;
             scrape_nyse = true;
             marketplace_params_provided = true;
-        } else if (0 == strcmp(argv[i], "OTC")) {
+        } else if (strcmp(argv[i], "OTC") == 0) {
             scrape_otcqb = true;
             scrape_otcqx = true;
             scrape_pink = true;
             marketplace_params_provided = true;
         } else {
             fprintf(stderr, "Error: Unrecognized parameter %s\n", argv[i]);
-            exit(EXIT_FAILURE);
+            fprintf(stderr, "Try `%s --help' for more information.\n", argv[0]);
+            return EXIT_FAILURE;
         }
     }
 
@@ -190,51 +153,42 @@ int main(const int argc, const char **argv)
         scrape_nyse = true;
     }
 
-    if (csv_init(&parser, CSV_STRICT) != 0) {
-        fprintf(stderr, "Error: Couldn’t initialize CSV parser\n");
-        exit(EXIT_FAILURE);
+    if (nerd_trader_curl_global_init() != CURLE_OK) {
+        fprintf(stderr, "Error: Couldn't initialize libcurl\n");
+        return EXIT_FAILURE;
     }
 
-    csv_set_delim(&parser, CSV_COMMA);
-
-    if (is_allowed_to_output_csv_header) {
-        const int csv_header_mem_len = csv_output_column_count-1 + csv_output_column_count * sizeof(csv_output_columns[0]) + 1;
-        char csv_header[csv_header_mem_len];
-        memset(csv_header, 0, csv_header_mem_len);
-        for(int i = 0; i < csv_output_column_count; i++) {
-            const char delimeter[2] = { csv_get_delim(&parser), 0 };
-            if (i > 0) {
-                strcat(csv_header, delimeter);
-            }
-            strcat(csv_header, csv_output_columns[i]);
+    if (output_csv_header) {
+        if (!write_csv_row(stdout, csv_output_columns, csv_output_column_count)) {
+            fprintf(stderr, "Error: Failed to write CSV header\n");
+            nerd_trader_curl_global_cleanup();
+            return EXIT_FAILURE;
         }
-        csv_parse(&parser, csv_header, strlen(csv_header), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
     }
 
-    csv_fini(&parser, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
-
-    new_symbols_retrieved = 0;
+    int total_symbols_retrieved = 0;
 
     // US
     if (scrape_nasdaq) {
-        new_symbols_retrieved += scrape_ticker_symbols(MPLACE_NASDAQ);
+        total_symbols_retrieved += scrape_ticker_symbols(MPLACE_NASDAQ);
     }
     if (scrape_nyse) {
-        new_symbols_retrieved += scrape_ticker_symbols(MPLACE_NYSE);
+        total_symbols_retrieved += scrape_ticker_symbols(MPLACE_NYSE);
     }
 
     // OTC
     if (scrape_otcqb) {
-        new_symbols_retrieved += scrape_ticker_symbols(MPLACE_OTCQB);
+        total_symbols_retrieved += scrape_ticker_symbols(MPLACE_OTCQB);
     }
     if (scrape_otcqx) {
-        new_symbols_retrieved += scrape_ticker_symbols(MPLACE_OTCQX);
+        total_symbols_retrieved += scrape_ticker_symbols(MPLACE_OTCQX);
     }
     if (scrape_pink) {
-        new_symbols_retrieved += scrape_ticker_symbols(MPLACE_PINK);
+        total_symbols_retrieved += scrape_ticker_symbols(MPLACE_PINK);
     }
 
-    csv_free(&parser);
+    fprintf(stderr, "Total tickers scraped: %d\n", total_symbols_retrieved);
 
-    exit(EXIT_SUCCESS);
+    nerd_trader_curl_global_cleanup();
+    return EXIT_SUCCESS;
 }

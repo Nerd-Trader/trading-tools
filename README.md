@@ -2,7 +2,16 @@
 
 Set of CLI tools for working with stock market data.
 
-Some tools require access to gatewayed APIs.  Credentials should be added to `inc/config.h` after running `make config` (and inspecting the source code of this whole codebase prior, of course).
+Some tools require access to gatewayed APIs. Prefer passing credentials via environment variables (e.g., `TD_AMERITRADE_API_KEY`), or add defaults to `inc/config.h` after running `make config` (and inspecting the source code of this whole codebase prior, of course).
+
+## Development Builds & Tests
+
+```console
+make -j            # Build all tools
+make debug         # Build with debug symbols, AddressSanitizer, and UBSan
+make release       # Build with -O3 optimizations
+make test          # Build and run unit tests with sanitizers
+```
 
 
 ------------------------------------------------------------------------------
@@ -65,7 +74,7 @@ The input is CSV files in the same format as the one that gets produced by `tick
 
 ## Currently supported data sources:
 
- - TD Ameritrade [developer.tdameritrade.com](https://developer.tdameritrade.com) (requires API key)
+ - TD Ameritrade [developer.tdameritrade.com](https://developer.tdameritrade.com) (requires API key; *note: TD Ameritrade's legacy developer API was retired into the Charles Schwab API in 2024*)
 
 
 ## Dependencies
@@ -76,10 +85,6 @@ The input is CSV files in the same format as the one that gets produced by `tick
 ## How to build
 
 ```console
-make config
-```
-put your TD Ameritrade API key into `inc/config.h`
-```console
 make -j historical-data-scraper
 ```
 
@@ -87,6 +92,7 @@ make -j historical-data-scraper
 ## How to run
 
 ```console
+export TD_AMERITRADE_API_KEY="your-api-key"
 bin/historical-data-scraper --min-price=0.1 --max-price=7.5 -o data/historical/ nasdaq-and-pink.csv
 ```
 
@@ -111,7 +117,8 @@ bin/historical-data-scraper --min-price=0.1 --max-price=7.5 -o data/historical/ 
     "company_name": "EyeGate Pharmaceuticals, Inc.",
     "country": "USA",
     "sector": "Healthcare",
-    "industry": "Biotechnology"
+    "industry": "Biotechnology",
+    "scraped_at": 1700000000
 }
 ```
 
@@ -140,4 +147,5 @@ make -j chart-generator
 
 ```console
 bin/chart-generator -o data/charts data/historical/*
+bin/chart-generator --log-scale --sma=20 -o data/charts data/historical/*
 ```

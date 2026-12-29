@@ -50,6 +50,12 @@ release:
 	$(MAKE) OPTFLAGS="-O3" all
 .PHONY: release
 
+test: $(BIN_DIR)
+	$(CC) $(BASE_CFLAGS) -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-I inc src/common.c tests/test_common.c -o $(BIN_DIR)/test-common
+	./$(BIN_DIR)/test-common
+.PHONY: test
+
 $(BIN_DIR):
 	@mkdir -p $(BIN_DIR)
 

@@ -53,7 +53,7 @@ char *escape_for_csv(const char *input)
     size_t temp_len = input_len*2 + 2;
     char *temp = malloc(temp_len);
 
-    bzero(temp, temp_len);
+    memset(temp, 0, temp_len);
 
     csv_write(temp, temp_len, input, input_len);
 
@@ -64,7 +64,7 @@ int ticker_scraper_add(const DataRow *data_row)
 {
     const char delimeter[2] = { csv_get_delim(&parser), 0 };
 
-    char *marketplace = marketplace_to_str(data_row->marketplace);
+    const char *marketplace = marketplace_to_str(data_row->marketplace);
     csv_parse(&parser, marketplace, strlen(marketplace), csv_cb_end_of_field, csv_cb_end_of_row, stdout);
 
     csv_parse(&parser, delimeter, 1, csv_cb_end_of_field, csv_cb_end_of_row, stdout);
@@ -200,7 +200,7 @@ int main(const int argc, const char **argv)
     if (is_allowed_to_output_csv_header) {
         const int csv_header_mem_len = csv_output_column_count-1 + csv_output_column_count * sizeof(csv_output_columns[0]) + 1;
         char csv_header[csv_header_mem_len];
-        bzero(csv_header, csv_header_mem_len);
+        memset(csv_header, 0, csv_header_mem_len);
         for(int i = 0; i < csv_output_column_count; i++) {
             const char delimeter[2] = { csv_get_delim(&parser), 0 };
             if (i > 0) {

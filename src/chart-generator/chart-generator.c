@@ -324,7 +324,7 @@ void generate_chart(const char *buffer)
         // Write output to file
         {
             char output_file_path[2048];
-            bzero(output_file_path, sizeof(output_file_path));
+            memset(output_file_path, 0, sizeof(output_file_path));
             strcpy(output_file_path, output_path);
             strcat(output_file_path, "/");
             strcat(output_file_path, s_symbol);

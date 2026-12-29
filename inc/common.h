@@ -1,9 +1,8 @@
 #pragma once
 
-#define true  1
-#define false 0
-
-typedef char bool;
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 // Ticker type
 typedef char Symbol[32];
@@ -16,7 +15,7 @@ typedef enum MarketPlaces {
     // OTC
     MPLACE_OTCQB   = 1 << 3,
     MPLACE_OTCQX   = 1 << 4,
-    MPLACE_PINK    = 1 << 5,
+    MPLACE_PINK    = 1 << 5
 } MarketPlace;
 
 #define MPLACE_UNKNOWN_STR "Unknown"
@@ -26,8 +25,8 @@ typedef enum MarketPlaces {
 #define MPLACE_OTCQX_STR   "OTCQX"
 #define MPLACE_PINK_STR    "Pink"
 
-#define bzero(b, len) (memset(b, '\0', len), (void)0)
-
-char *marketplace_to_str(const MarketPlace marketplace);
-long parse_marketcap_str(const char *mcap_str);
+const char *marketplace_to_str(const MarketPlace marketplace);
+int64_t parse_marketcap_str(const char *mcap_str);
 MarketPlace str_to_marketplace(const char *mplace_str);
+void copy_str_bounded(char *dst, size_t dst_size, const char *src, size_t src_len);
+void sanitize_filename_component(char *dst, size_t dst_size, const char *src);

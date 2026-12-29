@@ -13,7 +13,5 @@ typedef struct DataRow {
     char        marketcap[512];
 } DataRow;
 
-char *escape_for_csv(const char *input);
-
 int scrape_ticker_symbols(const MarketPlace marketplace);
-int ticker_scraper_add(const DataRow *dataRow);
+int ticker_scraper_add(const DataRow *data_row);

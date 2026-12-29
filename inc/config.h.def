@@ -4,7 +4,7 @@
 #define DEBUG                            false
 #define USER_AGENT                       "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:92.0) Gecko/20100101 Firefox/92.0"
 
-// Tool 2
+// Tool 2 (prefer setting the TD_AMERITRADE_API_KEY environment variable instead)
 #define TD_AMERITRADE_API_KEY            ""
 
 // Tool 3
@@ -14,4 +14,5 @@
 #define CHART_IMAGE_VOLUMEBAR_WIDTH      3
 #define CHART_IMAGE_VOLUMEBAR_SPACING    1
 #define CHART_IMAGE_VOLUMEBAR_MAX_HEIGHT 500
-#define CHART_IMAGE_VERTICAL_PRICE_SCALE 5
+/* Set to 0 for automatic per-chart vertical scaling, or > 0 for a fixed price cap */
+#define CHART_IMAGE_VERTICAL_PRICE_SCALE 0

@@ -12,7 +12,7 @@
 #include "data-sources/otcmarkets.h"
 #include "ticker-scraper.h"
 
-#define OCTMARKETS_URL "https://www.otcmarkets.com/research/stock-screener/api/downloadCSV"
+#define OTCMARKETS_URL "https://www.otcmarkets.com/research/stock-screener/api/downloadCSV"
 
 static const char *otcmarkets_industries[][2] = {
     { "Abrasive, Asbestos & Misc Nonmetallic Mineral Prods", "3290" },
@@ -239,8 +239,8 @@ static const char *otcmarkets_industries[][2] = {
     { "Gas production and/or distribution", "4925" },
     { "Gas transmission and distribution", "4923" },
     { "Gaskets, Packg & Sealg Devices & Rubber & Plastics Hose", "3050" },
-    { "General automotive repair shops", "1540" },
-    { "General Bldg Contractors - Nonresidential Bldgs", "7538" },
+    { "General automotive repair shops", "7538" },
+    { "General Bldg Contractors - Nonresidential Bldgs", "1540" },
     { "General Bldg Contractors - Residential Bldgs", "1520" },
     { "General farms, primarily crop", "191" },
     { "General industrial machinery", "3569" },
@@ -468,8 +468,8 @@ static const char *otcmarkets_industries[][2] = {
     { "Printed circuit boards", "3672" },
     { "Printing ink", "2893" },
     { "Printing trades machinery", "3555" },
-    { "Process control instruments", "3231" },
-    { "Products of purchased glass", "3823" },
+    { "Process control instruments", "3823" },
+    { "Products of purchased glass", "3231" },
     { "Psychiatric hospitals", "8063" },
     { "Public building and related furniture", "2531" },
     { "Public Warehousing & Storage", "4220" },
@@ -658,191 +658,225 @@ static const char *otcmarkets_industries[][2] = {
     { "X-ray apparatus and tubes", "3844" }
 };
 
-static const char otcmarkets_markets_otcqb[] = {
+static const int otcmarkets_markets_otcqb[] = {
     10, // OTCQB
 };
 
-static const char otcmarkets_markets_otcqx[] = {
+static const int otcmarkets_markets_otcqx[] = {
     6, // OTCQX International
     5, // OTCQX International Premier
-    2, // UTCQX U.S.
-    1, // UTCQX U.S. Premier
+    2, // OTCQX U.S.
+    1, // OTCQX U.S. Premier
 };
 
-static const char otcmarkets_markets_pink[] = {
+static const int otcmarkets_markets_pink[] = {
     20, // Pink Current
     21, // Pink Limited
     22, // Pink No Information
 };
 
-CURL *curl_handle;
-int otcmarkets_csv_field_index = 0;
-int otcmarkets_csv_row_index = 0;
-DataRow otcmarkets_data_row;
+typedef struct OtcMarketsParseContext {
+    DataRow row;
+    int field_index;
+    int row_index;
+    int added;
+} OtcMarketsParseContext;
 
-void otcmarkets_csv_cb_end_of_field(void *s, size_t l, void *outfile) {
-    (void)(outfile); // Suppress "unused parameter" compiler warning
+static void otcmarkets_reset_row_fields(DataRow *row)
+{
+    row->ticker[0] = '\0';
+    row->company[0] = '\0';
+    row->price[0] = '\0';
+    row->country[0] = '\0';
+    row->marketcap[0] = '\0';
+}
 
-    if (otcmarkets_csv_row_index > 0) {
-        int field_value_len = l + 1;
-        char string[field_value_len];
-        bzero(string, sizeof(string));
-        memcpy(&string, s, l);
-        string[field_value_len] = '\0';
+static void otcmarkets_csv_cb_end_of_field(void *s, size_t l, void *data)
+{
+    OtcMarketsParseContext *ctx = (OtcMarketsParseContext *)data;
 
-        switch (otcmarkets_csv_field_index) {
+    if (ctx->row_index > 0) {
+        const char *field = (const char *)s;
+        switch (ctx->field_index) {
             case 0:
-                memcpy(otcmarkets_data_row.ticker, string, field_value_len);
+                copy_str_bounded(ctx->row.ticker, sizeof(ctx->row.ticker), field, l);
                 break;
             case 1:
-                memcpy(otcmarkets_data_row.company, string, field_value_len);
+                copy_str_bounded(ctx->row.company, sizeof(ctx->row.company), field, l);
                 break;
             case 3:
-                memcpy(otcmarkets_data_row.price, string, field_value_len);
+                copy_str_bounded(ctx->row.price, sizeof(ctx->row.price), field, l);
                 break;
             case 7:
-                memcpy(otcmarkets_data_row.country, string, field_value_len);
+                copy_str_bounded(ctx->row.country, sizeof(ctx->row.country), field, l);
+                break;
+            default:
                 break;
         }
     }
 
-    otcmarkets_csv_field_index++;
+    ctx->field_index++;
 }
 
-void otcmarkets_csv_cb_end_of_row(int c, void *outfile) {
-    (void)(c); // Suppress "unused parameter" compiler warning
-    (void)(outfile); // Suppress "unused parameter" compiler warning
+static void otcmarkets_csv_cb_end_of_row(int c, void *data)
+{
+    (void)c; // Suppress "unused parameter" compiler warning
+    OtcMarketsParseContext *ctx = (OtcMarketsParseContext *)data;
 
-    if (otcmarkets_csv_row_index > 0) {
-        ticker_scraper_add(&otcmarkets_data_row);
+    if (ctx->row_index > 0 && ctx->row.ticker[0] != '\0') {
+        ctx->added += ticker_scraper_add(&ctx->row);
     }
 
-    otcmarkets_csv_field_index = 0;
-    otcmarkets_csv_row_index++;
+    otcmarkets_reset_row_fields(&ctx->row);
+    ctx->field_index = 0;
+    ctx->row_index++;
 }
 
-int otcmarkets_parse_data_from_csv(struct MemoryStruct *chunk, const MarketPlace marketplace, const char *industry[])
+static int otcmarkets_parse_data_from_csv(const MemoryStruct *chunk,
+                                          const MarketPlace marketplace,
+                                          const char *const industry[2])
 {
-    struct csv_parser parser;
-    static const unsigned char csv_options = CSV_STRICT;
-    int new = 0;
+    if (chunk == NULL || chunk->memory == NULL || chunk->size == 0) {
+        return 0;
+    }
 
-    // TODO: reset otcmarkets_data_row here
+    struct csv_parser parser;
+    OtcMarketsParseContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
 
 #if DEBUG
-    fprintf(stderr, "Parsing CSV file for industry %s of marketplace %s\n", industry[0], marketplace_to_str(marketplace));
+    fprintf(stderr, "Parsing CSV file for industry %s of marketplace %s\n",
+            industry[0], marketplace_to_str(marketplace));
 #endif
 
-    otcmarkets_data_row.marketplace = marketplace;
+    ctx.row.marketplace = marketplace;
+    copy_str_bounded(ctx.row.industry, sizeof(ctx.row.industry),
+                     industry[0], strlen(industry[0]));
+    /* Sector and marketcap data are not provided by otcmarkets.com CSV export */
 
-    strncpy(otcmarkets_data_row.industry, industry[0], sizeof(otcmarkets_data_row.industry) - 1);
-
-    /* Sector data is not provided by otcmarkets.com */
-    bzero(otcmarkets_data_row.sector, sizeof(otcmarkets_data_row.sector));
-
-    if (csv_init(&parser, csv_options) != 0) {
-        fprintf(stderr, "Error: Couldn’t initialize CSV parser\n");
-        exit(EXIT_FAILURE);
+    if (csv_init(&parser, CSV_STRICT) != 0) {
+        fprintf(stderr, "Error: Couldn't initialize CSV parser\n");
+        return 0;
     }
     csv_set_delim(&parser, CSV_COMMA);
 
-    otcmarkets_csv_row_index = 0;
-
-    csv_parse(&parser, chunk->memory, strlen(chunk->memory), otcmarkets_csv_cb_end_of_field, otcmarkets_csv_cb_end_of_row, stdout);
-
+    if (csv_parse(&parser, chunk->memory, chunk->size,
+                  otcmarkets_csv_cb_end_of_field,
+                  otcmarkets_csv_cb_end_of_row, &ctx) != chunk->size) {
+        fprintf(stderr, "Error: CSV parse failed for %s: %s\n",
+                industry[0], csv_strerror(csv_error(&parser)));
+    }
+    csv_fini(&parser, otcmarkets_csv_cb_end_of_field,
+             otcmarkets_csv_cb_end_of_row, &ctx);
     csv_free(&parser);
 
-    return new;
+    return ctx.added;
 }
 
-int otcmarkets_retrieve_csv_file_for_industry(struct MemoryStruct *chunk, const MarketPlace marketplace, const char *industry[])
+static bool otcmarkets_build_url(char *url, size_t url_size,
+                                 const MarketPlace marketplace,
+                                 const char *industry_code)
 {
-    CURLcode res;
+    const int *markets = NULL;
+    size_t market_count = 0;
 
-    chunk->memory = malloc(1); /* Will be grown as needed by realloc() in nerd_trader_curl_write_memory_callback */
-    chunk->size = 0; /* No data at this point */
-
-    char url[256] = OCTMARKETS_URL;
-
-    int retrieved = 0;
-
-    strcat(url, "?securityType=");
-    strcat(url, "Common%20Stock");
-
-    strcat(url, "&industry=");
-    strcat(url, industry[1]);
-
-    strcat(url, "&market=");
-    /* Construct market URL query parameter */
-    {
-        int i = 0;
-        char markets[5] = { 0, 0, 0, 0, 0};
-        char n[6] = "";
-
-        switch (marketplace) {
-            case MPLACE_OTCQX:
-                memcpy(markets, otcmarkets_markets_otcqx, sizeof(otcmarkets_markets_otcqx));
+    switch (marketplace) {
+        case MPLACE_OTCQX:
+            markets = otcmarkets_markets_otcqx;
+            market_count = sizeof(otcmarkets_markets_otcqx) / sizeof(otcmarkets_markets_otcqx[0]);
             break;
 
-            case MPLACE_OTCQB:
-                memcpy(markets, otcmarkets_markets_otcqb, sizeof(otcmarkets_markets_otcqb));
+        case MPLACE_OTCQB:
+            markets = otcmarkets_markets_otcqb;
+            market_count = sizeof(otcmarkets_markets_otcqb) / sizeof(otcmarkets_markets_otcqb[0]);
             break;
 
-            case MPLACE_PINK:
-                memcpy(markets, otcmarkets_markets_pink, sizeof(otcmarkets_markets_pink));
+        case MPLACE_PINK:
+            markets = otcmarkets_markets_pink;
+            market_count = sizeof(otcmarkets_markets_pink) / sizeof(otcmarkets_markets_pink[0]);
             break;
 
-            default:
-                exit(EXIT_FAILURE);
-        }
-
-        while (true) {
-            /* Put comma in front of value (unless the result string is empty) */
-            if (i > 0) {
-                strcat(url, ",");
-            }
-
-            sprintf(n, "%d", markets[i]);
-            strcat(url, n);
-
-            i++;
-
-            if (markets[i] == 0) {
-                break;
-            }
-        }
+        default:
+            return false;
     }
 
-    curl_easy_setopt(curl_handle, CURLOPT_URL, url);
+    int written = snprintf(url, url_size,
+                           "%s?securityType=Common%%20Stock&industry=%s&market=",
+                           OTCMARKETS_URL, industry_code);
+    if (written < 0 || (size_t)written >= url_size) {
+        return false;
+    }
 
-    /* Get it! */
-    res = curl_easy_perform(curl_handle);
+    size_t pos = (size_t)written;
+    for (size_t i = 0; i < market_count; i++) {
+        int n = snprintf(url + pos, url_size - pos, "%s%d",
+                         i > 0 ? "," : "", markets[i]);
+        if (n < 0 || (size_t)n >= url_size - pos) {
+            return false;
+        }
+        pos += (size_t)n;
+    }
 
-    /* Check for errors */
+    return true;
+}
+
+static int otcmarkets_retrieve_csv_file_for_industry(CURL *curl_handle,
+                                                     MemoryStruct *chunk,
+                                                     const MarketPlace marketplace,
+                                                     const char *const industry[2])
+{
+    char url[256];
+    if (!otcmarkets_build_url(url, sizeof(url), marketplace, industry[1])) {
+        fprintf(stderr, "Error: Failed to build OTC Markets URL for %s\n", industry[0]);
+        return 0;
+    }
+
+    long http_status = 0;
+    CURLcode res = nerd_trader_curl_get(curl_handle, chunk, url, &http_status);
+
     if (res != CURLE_OK) {
         fprintf(stderr, "curl_easy_perform() failed: %s\n", curl_easy_strerror(res));
-    } else {
-        retrieved = otcmarkets_parse_data_from_csv(chunk, marketplace, industry);
-        fprintf(stderr, "Scraped %s tickers for industry “%s” [%s]\n", marketplace_to_str(marketplace), industry[0], url);
+        return 0;
     }
+    if (http_status != 200) {
+        fprintf(stderr, "OTC Markets returned HTTP %ld for industry \"%s\" [%s]\n",
+                http_status, industry[0], url);
+        return 0;
+    }
+
+    int retrieved = otcmarkets_parse_data_from_csv(chunk, marketplace, industry);
+    fprintf(stderr, "Scraped %s tickers for industry \"%s\" [%s]\n",
+            marketplace_to_str(marketplace), industry[0], url);
 
     return retrieved;
 }
 
 int ticker_scraper_scrape_otcmarkets(const MarketPlace marketplace)
 {
-    struct MemoryStruct chunk;
-    int new = 0;
+    MemoryStruct chunk = {0};
+    if (!nerd_trader_memory_init(&chunk)) {
+        fprintf(stderr, "Error: Out of memory\n");
+        return 0;
+    }
 
-    /* Init curl */
-    curl_handle = nerd_trader_curl_init(&chunk);
+    CURL *curl_handle = nerd_trader_curl_init(&chunk);
+    if (curl_handle == NULL) {
+        nerd_trader_memory_free(&chunk);
+        return 0;
+    }
 
-    /* Iterate over industries, splitting */
-    for (int i = 0, ilen = sizeof(otcmarkets_industries) / sizeof(otcmarkets_industries[0]); i < ilen; i++) {
-        new += otcmarkets_retrieve_csv_file_for_industry(&chunk, marketplace, otcmarkets_industries[i]);
+    int total_added = 0;
+    const size_t industry_count =
+        sizeof(otcmarkets_industries) / sizeof(otcmarkets_industries[0]);
+
+    /* Iterate over industries */
+    for (size_t i = 0; i < industry_count; i++) {
+        total_added += otcmarkets_retrieve_csv_file_for_industry(
+            curl_handle, &chunk, marketplace, otcmarkets_industries[i]);
     }
 
     nerd_trader_curl_cleanup(curl_handle);
+    nerd_trader_memory_free(&chunk);
 
-    return new;
+    return total_added;
 }
